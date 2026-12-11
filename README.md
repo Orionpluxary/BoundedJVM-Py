@@ -93,7 +93,7 @@ flowchart TD
 
 ### Prerequisites
 - Linux or WSL2 (Ubuntu 20.04/22.04/24.04+)
-- OpenJDK 11 or 17+ (`java`, `javac`)
+- **Minimum Java 11** (`java`, `javac` — required for `Files.readString()` in `BoundedPyHost.java`; **OpenJDK 17 recommended**; JDK 11–19 required if relying on the legacy `Thread.stop()` fallback for tight spin loops)
 - `curl`, `tar`
 
 ### 1. Build and Install

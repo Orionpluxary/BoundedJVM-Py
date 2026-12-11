@@ -1,4 +1,4 @@
-# Architectural Comparison: Standard Unbounded Python vs. BoundedJVM-Py (Flavor #6)
+# Architectural Comparison: Standard Unbounded Python vs. BoundedJVM-Py
 
 This document provides a comprehensive side-by-side architectural and code-level comparison between standard unhosted Python execution and **BoundedJVM-Py**, illustrating how embedding Jython within a supervisor Java Virtual Machine enforces execution deadlines, tracks host-side telemetry, eliminates per-script OS process spawning latency, and isolates host resources.
 
@@ -6,7 +6,7 @@ This document provides a comprehensive side-by-side architectural and code-level
 
 ## 1. High-Level Architectural Comparison Matrix
 
-| Capability | 🔴 Standard Unbounded Python (CPython / Raw Jython) | 🟢 BoundedJVM-Py (Flavor #6) |
+| Capability | 🔴 Standard Unbounded Python (CPython / Raw Jython) | 🟢 BoundedJVM-Py |
 | :--- | :--- | :--- |
 | **Execution Boundary** | Independent operating system process per script invocation. | JVM-hosted thread execution managed by Java host supervisor (`BoundedPyHost`). |
 | **Startup Overhead** | High (~1,200ms – 1,500ms per OS process spawn, dynamic linking, runtime initialization). | Minimal (~8ms – 12ms per execution warm) reusing pre-warmed JVM JIT and classloader. |

@@ -31,23 +31,37 @@ public class HostPolicyGuard {
      * -------------------------------------------------------------------------
      */
 
-    // Disallowed system access patterns when strictHost is enabled
+    // Disallowed system/reflection/dynamic-import patterns when strictHost is enabled.
+    // Note: Source regex matching is a fast pre-screen (defense-in-depth), not a full
+    // sandbox against obfuscated Python bytecode or custom JVM classloaders.
     private static final Pattern[] FORBIDDEN_PATTERNS = new Pattern[] {
         Pattern.compile("import\\s+os(\\b|\\.)", Pattern.MULTILINE),
         Pattern.compile("import\\s+subprocess(\\b|\\.)", Pattern.MULTILINE),
+        Pattern.compile("import\\s+importlib(\\b|\\.)", Pattern.MULTILINE),
+        Pattern.compile("import\\s+ctypes(\\b|\\.)", Pattern.MULTILINE),
+        Pattern.compile("import\\s+pty(\\b|\\.)", Pattern.MULTILINE),
         Pattern.compile("from\\s+os\\s+import", Pattern.MULTILINE),
         Pattern.compile("from\\s+subprocess\\s+import", Pattern.MULTILINE),
+        Pattern.compile("from\\s+importlib\\s+import", Pattern.MULTILINE),
+        Pattern.compile("from\\s+sys\\s+import\\s+exit", Pattern.MULTILINE),
+        Pattern.compile("__import__\\s*\\(", Pattern.MULTILINE),
+        Pattern.compile("\\b(eval|exec|compile)\\s*\\(", Pattern.MULTILINE),
         Pattern.compile("java\\.lang\\.Runtime", Pattern.MULTILINE),
         Pattern.compile("java\\.lang\\.ProcessBuilder", Pattern.MULTILINE),
-        Pattern.compile("java\\.lang\\.System\\.exit", Pattern.MULTILINE),
+        Pattern.compile("java\\.lang\\.System", Pattern.MULTILINE),
+        Pattern.compile("java\\.lang\\.Class", Pattern.MULTILINE),
+        Pattern.compile("java\\.lang\\.Thread", Pattern.MULTILINE),
         Pattern.compile("sys\\.exit\\(", Pattern.MULTILINE)
     };
 
-    // Disallowed file I/O patterns when allowIo is false under strictHost
+    // Disallowed file/network I/O patterns when allowIo is false under strictHost
     private static final Pattern[] IO_PATTERNS = new Pattern[] {
         Pattern.compile("open\\s*\\([^)]*['\"][waWA\\+]", Pattern.MULTILINE),
         Pattern.compile("java\\.io\\.File", Pattern.MULTILINE),
-        Pattern.compile("java\\.nio\\.file", Pattern.MULTILINE)
+        Pattern.compile("java\\.nio\\.file", Pattern.MULTILINE),
+        Pattern.compile("java\\.net\\.", Pattern.MULTILINE),
+        Pattern.compile("import\\s+socket(\\b|\\.)", Pattern.MULTILINE),
+        Pattern.compile("from\\s+socket\\s+import", Pattern.MULTILINE)
     };
 
     public HostPolicyGuard(boolean strictHost, boolean allowIo) {

@@ -16,18 +16,21 @@ import org.python.core.PyException;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * BoundedPyHost: Embeddable and CLI host for JVM-hosted Python script execution
  * with host-enforced execution deadlines, telemetry counters, and policy guards.
  */
-public class BoundedPyHost {
+public class BoundedPyHost implements AutoCloseable {
+    private static final AtomicLong WORKER_SEQ = new AtomicLong(0);
     private final HostTelemetry telemetry = new HostTelemetry();
     private final ScheduledExecutorService watchdogService = Executors.newScheduledThreadPool(1, r -> {
         Thread t = new Thread(r, "HostWatchdog");
@@ -97,11 +100,11 @@ public class BoundedPyHost {
             return new ExecutionResult("POLICY_VIOLATION", true, elapsedMs, 2, "", pve.getMessage(), pve.getMessage());
         }
 
-        // 2. Prepare I/O capture and interpreter
+        // 2. Prepare UTF-8 I/O capture and interpreter
         ByteArrayOutputStream outStream = new ByteArrayOutputStream();
         ByteArrayOutputStream errStream = new ByteArrayOutputStream();
-        PrintStream stdout = new PrintStream(outStream);
-        PrintStream stderr = new PrintStream(errStream);
+        PrintStream stdout = new PrintStream(outStream, false, StandardCharsets.UTF_8);
+        PrintStream stderr = new PrintStream(errStream, false, StandardCharsets.UTF_8);
 
         AtomicBoolean timeoutTripped = new AtomicBoolean(false);
         final String[] errorMsg = new String[1];
@@ -128,7 +131,7 @@ public class BoundedPyHost {
                     } catch (Throwable ignored) {}
                 }
             }
-        }, "JythonWorker-" + System.currentTimeMillis());
+        }, "JythonWorker-" + WORKER_SEQ.incrementAndGet());
 
         /*
          * -------------------------------------------------------------------------
@@ -184,8 +187,8 @@ public class BoundedPyHost {
         stdout.flush();
         stderr.flush();
 
-        String outputStr = outStream.toString();
-        String errStr = errStream.toString();
+        String outputStr = outStream.toString(StandardCharsets.UTF_8);
+        String errStr = errStream.toString(StandardCharsets.UTF_8);
 
         if (timeoutTripped.get()) {
             telemetry.recordRun("TIMEOUT", elapsedMs, true);
@@ -207,6 +210,11 @@ public class BoundedPyHost {
         watchdogService.shutdownNow();
     }
 
+    @Override
+    public void close() {
+        shutdown();
+    }
+
     public static void main(String[] args) {
         long maxMs = 0;
         boolean strictHost = false;
@@ -222,6 +230,10 @@ public class BoundedPyHost {
             String arg = args[i];
             if (arg.equals("--max-ms") && i + 1 < args.length) {
                 maxMs = Long.parseLong(args[++i]);
+                if (maxMs < 0) {
+                    System.err.println("Error: --max-ms must be >= 0");
+                    System.exit(1);
+                }
             } else if (arg.equals("--strict-host")) {
                 strictHost = true;
             } else if (arg.equals("--allow-io")) {
@@ -230,6 +242,10 @@ public class BoundedPyHost {
                 jsonOutput = true;
             } else if (arg.equals("--repeat") && i + 1 < args.length) {
                 repeat = Integer.parseInt(args[++i]);
+                if (repeat < 1) {
+                    System.err.println("Error: --repeat must be >= 1");
+                    System.exit(1);
+                }
             } else if (arg.equals("-c") && i + 1 < args.length) {
                 inlineCode = args[++i];
             } else if (arg.equals("--help") || arg.equals("-h")) {
@@ -249,7 +265,7 @@ public class BoundedPyHost {
             displaySource = "-c";
         } else if (scriptFile != null) {
             try {
-                codeToRun = new String(Files.readAllBytes(Paths.get(scriptFile)));
+                codeToRun = Files.readString(Paths.get(scriptFile), StandardCharsets.UTF_8);
                 displaySource = scriptFile;
             } catch (Exception e) {
                 System.err.println("Error reading script file '" + scriptFile + "': " + e.getMessage());

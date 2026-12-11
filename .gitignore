@@ -1,3 +1,13 @@
+# Environment & Secrets
+.env
+.env.*
+
+# Virtual Environments
+.venv/
+venv/
+ENV/
+env/
+
 # Compiled Class files & Build outputs
 *.class
 build/
@@ -6,9 +16,16 @@ staging/
 dist/
 runtime/
 
-# Archives & binaries
+# Archives & large binary/model artifacts
 *.jar
 *.tar.gz
+*.onnx
+*.pt
+*.safetensors
+
+# Backups & snapshots
+backups/
+*backup*/
 
 # Python caches
 __pycache__/
@@ -19,7 +36,6 @@ __pycache__/
 # Logs & temp files
 *.log
 *.tmp
-Average
 
 # IDE & Editor metadata
 .idea/

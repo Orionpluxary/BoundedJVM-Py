@@ -1,261 +1,154 @@
-# BoundedJVM-Py ⚡🛡️
-### Host-Bounded JVM-Hosted Python Runtime & Embedding SDK
+# BoundedJVM-Py
 
-[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Platform: JVM / OpenJDK 17+](https://img.shields.io/badge/Platform-OpenJDK_17%2B-orange.svg)](#)
-[![Python: Jython 2.7.4](https://img.shields.io/badge/Python-Jython_2.7.4-green.svg)](#)
-[![Speedup: 115x Warm Run](https://img.shields.io/badge/In--Host_Speedup-115x-brightgreen.svg)](#benchmarks)
-
-**BoundedJVM-Py** is an installable custom JVM-hosted Python runtime and SDK that executes untrusted or multi-tenant Python scripts inside a Java Virtual Machine host with **host-enforced execution bounds** (wall-clock execution deadlines, thread watchdog termination, host security policy guards, and atomic host telemetry counters)—**without spawning a separate operating system process per script**.
+Java 11+ host runner and watchdog around Jython 2.7.4 scripts enforcing wall-clock deadlines, pattern-based policy screening, and JVM-host telemetry.
 
 ---
 
-## 🚀 Why BoundedJVM-Py? (Problem Statement)
+## Why It Exists
 
-Modern applications (rule engines, data transformation pipelines, game servers, financial compliance engines, and database user-defined functions) often need to execute user-authored Python scripts. Traditional architectures face two critical bottlenecks:
-
-1. **High Process Spawning Overhead:** Spawning an OS process (`python3 script.py`) forces the OS kernel to create address spaces, load dynamic libraries (`libc`, `libpython`), parse standard packages, and initialize the interpreter on **every single invocation** (~1,200ms – 1,500ms startup penalty).
-2. **Lack of In-Process Host Bounds:** Standard CPython or naive script embeddings cannot safely enforce wall-clock execution deadlines against runaway loops (`while True: pass`) without killing the entire parent process. Furthermore, embedded scripts share process privileges, allowing unauthorized system calls (`os.system()`, `sys.exit()`).
-
-**BoundedJVM-Py solves both issues:**
-- **Reuses a warm JVM host runtime:** Reduces per-script invocation latency from **1,472 ms down to 8–12 ms (115x faster)**.
-- **Enforces hard host execution bounds:** Employs a background ScheduledExecutor watchdog that interrupts and safely aborts runaway worker threads at the exact millisecond deadline.
-- **Maintains continuous host telemetry:** Tracks bounds tripped, execution latencies, and violation rates across thousands of runs in a single JVM lifecycle.
+Embedding Python inside a Java application normally faces two problems: spawning an external `python3` OS process per invocation adds process-creation latency, while running Jython directly inside a host JVM provides no built-in execution timeout or guard against unsafe modules (`os`, `subprocess`, `sys.exit()`). `BoundedJVM-Py` embeds Jython inside a reusable Java supervisor (`BoundedPyHost`) that enforces `--max-ms` deadlines with a watchdog timer (`ScheduledExecutorService`), pre-screens source code under `--strict-host`, and records `HostTelemetry` counters across `--repeat` runs. *(No cold OS-spawn vs. warm-JVM benchmark was run in this session.)*
 
 ---
 
-## 🏛️ Architecture
-
-```mermaid
-flowchart TD
-    CLI["CLI Command / Java Host Code<br>bounded-jython script.py --max-ms 150 --strict-host"] --> HostSupervisor["BoundedPyHost Supervisor<br>(Pre-warmed JVM State)"]
-    
-    subgraph Host["JVM Host Boundary"]
-        HostSupervisor --> Guard{"HostPolicyGuard<br>Pre-Screen"}
-        Guard -- "Disallowed pattern (e.g. import os)" --> PolicyReject["Status: POLICY_VIOLATION<br>Exit code: 2<br>bounds_tripped += 1"]
-        Guard -- "Safe AST/Code" --> WorkerThread["Worker Thread<br>(Shared PySystemState + PythonInterpreter)"]
-        
-        HostSupervisor --> Watchdog["HostWatchdog<br>(ScheduledExecutorService)"]
-        Watchdog -. "maxMs expired" .-> Terminate["1. worker.interrupt()<br>2. worker.stop()"]
-        Terminate -.-> WorkerThread
-        
-        WorkerThread --> Telemetry["HostTelemetry State<br>• runs_executed<br>• bounds_tripped<br>• elapsed_ms<br>• avg_elapsed_ms"]
-    end
-    
-    Telemetry --> Output["Captured Output + ExecutionResult<br>(SUCCESS / TIMEOUT / POLICY_VIOLATION)"]
-```
-
----
-
-## 📦 Project Structure
-
-```
-.
-├── LICENSE                       # Apache License 2.0
-├── README.md                     # Documentation, architecture, and benchmarks
-├── COMPARISON.md                 # Side-by-side original vs. modified code comparison
-├── .gitignore                    # Git ignore rules
-│
-├── src/                          # Core Source Code
-│   ├── main.py                   # Central codebase map & quickstart verification
-│   └── com/
-│       └── boundedjvm/
-│           ├── BoundedPyHost.java      # Main host runner, watchdog supervisor & CLI
-│           ├── HostTelemetry.java      # Atomic counters (runs, bounds tripped, latencies)
-│           ├── HostPolicyGuard.java    # Security filter for strict host sandboxing
-│           ├── ExecutionResult.java    # Structured result record (status, timings, outputs)
-│           └── PolicyViolationException.java # Exception thrown on security boundary violation
-│
-├── scripts/                      # Build & Installation Tools
-│   ├── build.sh                  # Compiles Java classes and packages SDK archive
-│   ├── install.sh                # Extracts to /opt/bounded-jvm-py & creates symlink
-│   └── run_benchmark.sh          # Measures 10 OS process spawns vs. 10 warm in-host runs
-│
-├── tests/                        # Automated Test Suite
-│   ├── __init__.py               # Test package marker
-│   ├── run_tests.sh              # Full 5-scenario JVM verification suite
-│   ├── test_offline_checks.py    # Standard-Python syntax & policy verification tests
-│   ├── test_normal.py            # Normal healthy script test case
-│   ├── test_runaway.py           # Infinite spin loop watchdog test case
-│   ├── test_policy_violation.py  # Host sandbox security violation test case
-│   └── test_bench_embedded.py    # Latency micro-benchmark test case
-│
-└── examples/                           # Practical Demonstrations
-    ├── demo_bounded_jvm.py             # Prime number calculation with telemetry output
-    ├── timeout_demo.py                 # Runaway spin loop demonstration under --max-ms
-    ├── strict_sandbox_demo.py          # Host security isolation demonstration under --strict-host
-    └── batch_runner_demo.py            # High-throughput batch execution using --repeat 10
-```
-
----
-
-## ⚡ Quickstart & Installation
+## Quick Start
 
 ### Prerequisites
-- Linux or WSL2 (Ubuntu 20.04/22.04/24.04+)
-- **Minimum Java 11** (`java`, `javac` — required for `Files.readString()` in `BoundedPyHost.java`; **OpenJDK 17 recommended**; JDK 11–19 required if relying on the legacy `Thread.stop()` fallback for tight spin loops)
-- `curl`, `tar`
+* Linux or WSL2
+* **Java 11+** (`java`, `javac` — required for `Files.readString()`; **OpenJDK 17+** recommended; JDK 11–19 needed if relying on the legacy `Thread.stop()` fallback)
+* `curl`, `tar`
 
-### 1. Build and Install
-Clone this repository and run the automated installer:
+### Commands Verified in This Session
 
 ```bash
+# 1. Clone this repository
 git clone https://github.com/Orionpluxary/BoundedJVM-Py.git
 cd BoundedJVM-Py
 
-# Build and install to /opt/bounded-jvm-py (creates /usr/local/bin/bounded-jython)
+# 2. Option A: Install pre-built / build and install to /opt/bounded-jvm-py -> /usr/local/bin/bounded-jython
 bash scripts/install.sh
-```
 
-### 2. Verify CLI Installation
-```bash
+# 3. Verify CLI usage flags
 bounded-jython --help
+
+# 4. Run the full 5-scenario JVM integration test suite (normal run, 150ms loop timeout, strict policy guard, --repeat 5 JSON telemetry)
+bash tests/run_tests.sh
+
+# 5. Run offline syntax & policy verification tests on any Python 3.11+ host
+python3 -m unittest tests/test_offline_checks.py -v
 ```
 
 ---
 
-## 🧪 Dual-Run Examples & Step-by-Step Demonstrations
+## Example Output
 
-### Example 1: Runaway Infinite Loop
+Observed in WSL2 Ubuntu (`openjdk version "17.0.21.1"`, Jython `2.7.4` via `/usr/local/bin/bounded-jython`):
 
-#### 🔴 Unmodified / Standard Environment (Hangs Indefinitely)
-```bash
-# Running an infinite spin loop under standard Python
-python3 examples/timeout_demo.py
-```
-*Result:* CPU spins at 100% indefinitely. The process never terminates until manually aborted with `Ctrl+C` or `kill -9`.
-
-#### 🟢 BoundedJVM-Py Upgraded Runtime (Host Watchdog Enforcement)
-```bash
-# Enforcing a 150ms wall-clock execution deadline
-bounded-jython examples/timeout_demo.py --max-ms 150
-```
-*Output:*
 ```text
-[TimeoutDemo] Commencing runaway spin loop...
-[HOST NOTICE] Status: TIMEOUT | Execution deadline exceeded: host bound of 150 ms tripped (elapsed: 196 ms)
+$ bash tests/run_tests.sh
+==========================================================================
+          BOUNDEDJVM-PY (FLAVOR #6) VERIFICATION TEST SUITE               
+==========================================================================
+CLI binary: /usr/local/bin/bounded-jython
+Java info:  openjdk version "17.0.21.1" 2026-11-17
+
+>>> TEST 1: Normal Script Run within 2000ms Bound (examples/demo_bounded_jvm.py)
+[JVM-Python] Running inside Java Virtual Machine Host
+[JVM-Python] Python Version: 2.7.4 (tags/v2.7.4:3f256f4a7, Aug 18 2024, 10:30:53) [OpenJDK 64-Bit Server VM (Ubuntu)]
+[JVM-Python] System Platform: java17.0.21.1
+[JVM-Python] Computed 95 primes up to 500 in 30.00 ms
+[JVM-Python] Sample primes: [2, 3, 5, 7, 11] ... [467, 479, 487, 491, 499]
+[JVM-Python] Script execution finished successfully.
 
 =================== HOST TELEMETRY & BOUND COUNTERS ===================
   runs_executed       : 1
-  bounds_tripped      : 1
-  last_run_elapsed_ms : 196 ms
-  total_elapsed_ms    : 196 ms
-  avg_elapsed_ms      : 196.00 ms
+  bounds_tripped      : 0
+  last_run_elapsed_ms : 969 ms
+  total_elapsed_ms    : 969 ms
+  avg_elapsed_ms      : 969.00 ms
+  last_exit_status    : SUCCESS
+=======================================================================
+PASS [TEST 1]: exit code 0
+
+>>> TEST 2: Basic Normal Script (tests/test_normal.py)
+Normal script executed successfully. sys.platform=java17.0.21.1
+...
+PASS [TEST 2]: exit code 0
+
+>>> TEST 3: Runaway Infinite Loop under 150ms Bound (tests/test_runaway.py)
+Starting runaway infinite spin loop...
+
+[HOST NOTICE] Status: TIMEOUT | Execution deadline exceeded: host bound of 150 ms tripped (elapsed: 213 ms)
+...
   last_exit_status    : TIMEOUT
 =======================================================================
-```
-*Exit Code: 124 | Bound safely enforced without hanging the host.*
+PASS [TEST 3]: exit code 124
 
----
-
-### Example 2: Host Security Sandbox Guard
-
-#### 🔴 Unmodified / Standard Environment (Unchecked Host Exploitation)
-```bash
-python3 examples/strict_sandbox_demo.py
-```
-*Result:* Script freely executes `import os`, inspects filesystem paths, and can spawn child processes or execute `sys.exit(0)`, terminating host processes.
-
-#### 🟢 BoundedJVM-Py Upgraded Runtime (--strict-host)
-```bash
-bounded-jython examples/strict_sandbox_demo.py --strict-host
-```
-*Output:*
-```text
-Host policy guard violation: disallowed system operation pattern detected -> 'import os'
-[HOST NOTICE] Status: POLICY_VIOLATION | Host policy guard violation: disallowed system operation pattern detected -> 'import os'
-
-=================== HOST TELEMETRY & BOUND COUNTERS ===================
-  runs_executed       : 1
-  bounds_tripped      : 1
-  last_run_elapsed_ms : 7 ms
-  total_elapsed_ms    : 7 ms
-  avg_elapsed_ms      : 7.00 ms
+>>> TEST 4: Host Policy Guard under --strict-host (tests/test_policy_violation.py)
+Host policy guard violation: disallowed system operation pattern detected -> 'import os'[HOST NOTICE] Status: POLICY_VIOLATION | Host policy guard violation: disallowed system operation pattern detected -> 'import os'
+...
   last_exit_status    : POLICY_VIOLATION
 =======================================================================
-```
-*Exit Code: 2 | Script rejected in 7 ms prior to interpreter compilation.*
+PASS [TEST 4]: exit code 2
 
----
+>>> TEST 5: Repeated Host Invocations with JSON Telemetry (--repeat 5)
+--- [Run 1 of 5] ---
+Embedded iteration result: sum=49995000
+...
+--- [Run 5 of 5] ---
+Embedded iteration result: sum=49995000
 
-## 📊 Benchmarks: OS Process Spawning vs. In-Host Execution
+{"runs_executed": 5, "bounds_tripped": 0, "last_elapsed_ms": 19, "total_elapsed_ms": 166, "avg_elapsed_ms": 33.20, "last_status": "SUCCESS"}
+PASS [TEST 5]: exit code 0
 
-Run the built-in benchmark suite:
-```bash
-bash scripts/run_benchmark.sh
-```
+==========================================================================
+                      ALL 5 TEST SCENARIOS PASSED                          
+==========================================================================
 
-| Execution Model | 10 Runs Total Time | Average Latency per Script | Speedup |
-| :--- | :--- | :--- | :--- |
-| **Separate OS Process Spawns** (`bounded-jython script.py`) | 14,727 ms | 1,472.7 ms | 1.0x (Baseline) |
-| **In-Host Reused JVM** (`bounded-jython script.py --repeat 10`) | **128 ms** | **12.8 ms** *(warm: 8 ms)* | **115.1x Faster** |
+$ python3 -m unittest tests/test_offline_checks.py -v
+test_all_python_scripts_parse_cleanly ... ok
+test_host_policy_guard_contains_hardened_patterns ... ok
+test_run_tests_script_asserts_exit_codes ... ok
+----------------------------------------------------------------------
+Ran 3 tests in 0.241s
 
----
-
-## 🛠️ Java Host Embedding API Reference
-
-You can embed `BoundedPyHost` directly into your Java services, Spring Boot applications, or rule engines:
-
-```java
-import com.boundedjvm.BoundedPyHost;
-import com.boundedjvm.ExecutionResult;
-
-public class RuleEngineService {
-    private final BoundedPyHost host = new BoundedPyHost();
-
-    public void evaluateRule(String userScript) {
-        // Enforce 250ms deadline, strict host security, and disallow disk I/O
-        ExecutionResult result = host.execute(
-            userScript,
-            "rule_101.py",
-            250,    // maxMs deadline
-            true,   // strictHost
-            false   // allowIo
-        );
-
-        if (result.isBoundTripped()) {
-            System.err.println("Rule tripped boundary: " + result.getStatus());
-        } else {
-            System.out.println("Output: " + result.getOutput());
-            System.out.println("Latency: " + result.getElapsedMs() + " ms");
-        }
-
-        // Export metrics to monitoring system
-        System.out.println(host.getTelemetry().toJson());
-    }
-}
+OK
 ```
 
 ---
 
-## ⚠️ Known Limitations & Design Caveats
-- **JDK 20+ `Thread.stop()` Removal:** `BoundedPyHost` interrupts the Jython worker thread on timeout and invokes `Thread.stop()` only as a legacy fallback (JDK 11–17). On Java 20+, `Thread.stop()` throws `UnsupportedOperationException`, so uninterruptible CPU spin loops cannot be forcefully terminated in-process once `ScheduledExecutorService` fires.
-- **Regex Pre-Screen vs. Full Sandbox:** `HostPolicyGuard` screens source strings via regular expressions (`import os`, `__import__`, `eval`/`exec`, `java.lang.*`). Because Python is dynamic (`getattr`, reflection), regex checks are defense-in-depth only—use OS containers or separate processes for hostile multi-tenant code.
-- **Shared `PySystemState`:** Reusing `sharedSysState` achieves warm JVM reuse, meaning global state mutations (e.g., `sys.modules` or `sys.path`) persist across `--repeat` runs.
-- **Benchmark Environment:** The `115.1x` / `1,472.7 ms -> 12.8 ms` numbers reflect running `scripts/run_benchmark.sh` on a JVM Linux/WSL2 host (JVM cold startup vs `--repeat 10` in one JVM).
+## How It Works
 
----
+* `BoundedPyHost.java`: Pre-screens scripts, creates a `PythonInterpreter` with UTF-8 I/O (`AutoCloseable`), runs execution on a worker thread, schedules a `ScheduledExecutorService` timeout task calling `worker.interrupt()` + legacy `Thread.stop()` fallback, and exits `0` (`SUCCESS`), `124` (`TIMEOUT`), `2` (`POLICY_VIOLATION`), or `1` (`RUNTIME_ERROR`).
+* `HostPolicyGuard.java`: Regex-based pre-execution scanner rejecting blocked imports (`os`, `subprocess`, `socket`), reflection/dynamic execution (`eval`, `exec`, `__import__`, `getattr`), `java.lang.Runtime`/`ProcessBuilder`, and optional file I/O when `--allow-io` is off.
+* `HostTelemetry.java` & `ExecutionResult.java`: Thread-safe `AtomicLong` counters (`runs_executed`, `bounds_tripped`, `total_elapsed_ms`, `avg_elapsed_ms`) and `--telemetry-json` output.
 
-## 🧪 Running Automated Tests
-
-### Full JVM Integration Suite (requires Linux/WSL2 + OpenJDK + built `bounded-jython`)
-```bash
-bash tests/run_tests.sh
-```
-
-This verifies and asserts exact exit codes:
-1. Normal script runs within deadlines (`bounds_tripped=0`, exit code `0`).
-2. Basic health check completes within deadline (exit code `0`).
-3. Runaway spin loop watchdog enforcement (`bounds_tripped=1`, exit code `124`).
-4. Strict host policy guard violations (`bounds_tripped=1`, exit code `2`).
-5. High-throughput repeated in-host execution with JSON telemetry formatting (exit code `0`).
-
-### Offline Script & Policy Validation (Any Python Host)
-```bash
-python -m unittest tests/test_offline_checks.py -v
+```mermaid
+flowchart TD
+    A["bounded-jython script.py --max-ms N"] --> B["HostPolicyGuard (--strict-host)"]
+    B -- Violation --> C["Exit 2: POLICY_VIOLATION"]
+    B -- Pass --> D["Worker Thread (Jython 2.7.4) + Watchdog"]
+    D -- Deadline Exceeded --> E["Interrupt/Stop Worker -> Exit 124 (TIMEOUT)"]
+    D -- Finished --> F["Update HostTelemetry -> Exit 0 (SUCCESS)"]
 ```
 
 ---
 
-## 📄 License
-Licensed under the Apache License, Version 2.0. See [`LICENSE`](LICENSE).
+## Limitations
+
+* **Python 2.7 syntax only:** Embeds Jython `2.7.4`; Python 3-only syntax/libraries are unsupported.
+* **JDK 20+ `Thread.stop()` removal:** On Java 20+, `Thread.stop()` throws `UnsupportedOperationException`, so uninterruptible CPU spin loops cannot be forcefully terminated by the legacy fallback once `worker.interrupt()` fires.
+* **Regex pre-screen vs. full sandbox:** `HostPolicyGuard` screens script text via regular expressions; regex checks are defense-in-depth only and not a replacement for OS containers/process isolation for hostile code.
+* **Shared `PySystemState` on `--repeat`:** Repeated invocations inside one JVM reuse `sharedSysState`, so global state mutations (`sys.modules`, `sys.path`) persist across `--repeat` runs.
+* **Pre-built runtime binary:** WSL runtime checks above executed against the installed `/usr/local/bin/bounded-jython` built in `/opt/bounded-jvm-py`.
+
+---
+
+## License
+
+Licensed under the Apache License, Version 2.0 (see [`LICENSE`](LICENSE)).
+
+---
+
+## Credits
+
+* **Embedded Jython Runtime:** Uses `org.python:jython-standalone:2.7.4` from [jython/jython](https://github.com/jython/jython), licensed under the [Python Software Foundation License v2 (`LICENSE.txt`)](https://github.com/jython/jython/blob/master/LICENSE.txt).
